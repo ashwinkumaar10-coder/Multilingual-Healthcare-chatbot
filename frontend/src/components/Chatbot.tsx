@@ -1,93 +1,229 @@
-import React, { useState, useContext, useRef } from "react";
+import { useState, useContext, useRef, useEffect } from "react";
 import ChatBubble from "./ChatBubble";
 import MessageInput from "./MessageInput";
 import QuickReplies from "./QuickReplies";
 import TyperIndicator from "./TyperIndicator";
-import StartOverButton from "./StartOverButton";
-import { sendChatMessage } from "../services/chatApi";
+
+import { sendChatMessage, uploadFile } from "../services/chatApi";
 import { LanguageContext } from "../context/LanguageContext";
 
-// Helper for unique session ID (keeps same across reloads)
+import { GiCycle } from "react-icons/gi";
+import { useTranslation } from "react-i18next";
+
+import BotLogo from "../assets/logo.png";
+import languages from "../locales/languages.json"; // kept for internal usage
+import i18n from "../utils/i18n";
+
 function getSessionId() {
-  let sid = window.localStorage.getItem("healthbot-session-id");
+  let sid = window.sessionStorage.getItem("healthbot-session-id");
   if (!sid) {
     sid = crypto.randomUUID();
-    window.localStorage.setItem("healthbot-session-id", sid);
+    window.sessionStorage.setItem("healthbot-session-id", sid);
   }
   return sid;
 }
 
+type Message = {
+  role: "user" | "assistant";
+  content: string;
+};
+
+type UIMessage = {
+  sender: "user" | "bot";
+  text: string;
+  isHealthRelated?: boolean;
+};
+
 export default function Chatbot() {
-  const [messages, setMessages] = useState([
-    { sender: "bot", text: "Hello! I’m here to help you check symptoms." }
-  ]);
-  const [isTyping, setIsTyping] = useState(false);
-
-  // Grab language from context
-  const { selectedLanguage } = useContext(LanguageContext);
-  // Generate/fetch a unique session ID for this browser
   const userSessionId = useRef(getSessionId()).current;
+  const { selectedLanguage, setLanguage } = useContext(LanguageContext);
+  const { t } = useTranslation();
 
+  const [messages, setMessages] = useState<UIMessage[]>([
+    { sender: "bot", text: t("greeting") },
+  ]);
+
+  const [conversationHistory, setConversationHistory] = useState<Message[]>([
+    { role: "assistant", content: t("greeting") },
+  ]);
+
+  const [isTyping, setIsTyping] = useState(false);
+  const [showLangMenu, setShowLangMenu] = useState(false);
+
+  const messagesEndRef = useRef<HTMLDivElement | null>(null);
+
+  // Auto scroll
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [messages, isTyping]);
+
+  // Update greeting when language changes
+  useEffect(() => {
+    const newGreeting = t("greeting");
+    setMessages([{ sender: "bot", text: newGreeting }]);
+    setConversationHistory([{ role: "assistant", content: newGreeting }]);
+  }, [selectedLanguage]);
+
+  // Keep the close-menu logic (though UI is hidden)
+  useEffect(() => {
+    function handleClickOutside(e: MouseEvent) {
+      if (!(e.target as HTMLElement).closest(".lang-menu")) {
+        setShowLangMenu(false);
+      }
+    }
+    document.addEventListener("click", handleClickOutside);
+    return () => document.removeEventListener("click", handleClickOutside);
+  }, []);
+
+  // SEND MESSAGE
   async function handleUserMessage(text: string) {
-    console.log("handleUserMessage called with:", text); // DEBUG
+    setMessages((msgs) => [...msgs, { sender: "user", text }]);
+
+    const newHistory: Message[] = [
+      ...conversationHistory,
+      { role: "user", content: text },
+    ];
+
     setIsTyping(true);
+
     try {
       const botReply = await sendChatMessage({
         message: text,
+        conversationHistory: newHistory,
         locale: selectedLanguage || "en",
         sessionId: userSessionId,
       });
-      console.log("Bot replied:", botReply); // DEBUG
-      setMessages((msgs) => [
-        ...msgs,
-        { sender: "user", text },
-        { sender: "bot", text: botReply },
+
+      setMessages((msgs) => [...msgs, { sender: "bot", text: botReply }]);
+      setConversationHistory([
+        ...newHistory,
+        { role: "assistant", content: botReply },
       ]);
     } catch {
-      setMessages((msgs) => [
-        ...msgs,
-        { sender: "bot", text: "Sorry, something went wrong. Please try again." },
+      const err = t("error_something_went_wrong");
+
+      setMessages((msgs) => [...msgs, { sender: "bot", text: err }]);
+      setConversationHistory([
+        ...newHistory,
+        { role: "assistant", content: err },
       ]);
     } finally {
       setIsTyping(false);
     }
   }
 
-  function handleQuickReply(reply: string) {
-    handleUserMessage(reply);
+  // FILE UPLOAD
+  async function handleFileUpload(file: File) {
+    const fileType = file.type.startsWith("image/") ? "🖼️" : "📄";
+    const uploadMsg = `${fileType} ${t("file_uploaded")}: ${file.name}`;
+
+    setMessages((msgs) => [...msgs, { sender: "user", text: uploadMsg }]);
+
+    const newHistory: Message[] = [
+      ...conversationHistory,
+      { role: "user", content: uploadMsg },
+    ];
+
+    setIsTyping(true);
+
+    try {
+      const response = await uploadFile({
+        file,
+        conversationHistory: newHistory,
+        locale: selectedLanguage || undefined,
+        sessionId: userSessionId,
+      });
+
+      setMessages((msgs) => [
+        ...msgs,
+        {
+          sender: "bot",
+          text: response.message,
+          isHealthRelated: response.isHealthRelated,
+        },
+      ]);
+
+      setConversationHistory([
+        ...newHistory,
+        { role: "assistant", content: response.message },
+      ]);
+    } catch {
+      const err = t("error_file_upload");
+      setMessages((msgs) => [...msgs, { sender: "bot", text: err }]);
+    } finally {
+      setIsTyping(false);
+    }
   }
 
+  // Restart
   function handleStartOver() {
-    setMessages([{ sender: "bot", text: "Hello! I’m here to help you check symptoms." }]);
+    const startMsg = t("greeting");
+    setMessages([{ sender: "bot", text: startMsg }]);
+    setConversationHistory([{ role: "assistant", content: startMsg }]);
   }
 
   return (
-    <main className="max-w-[110rem] mx-auto p-8 flex flex-col h-[90vh] relative z-10 animate-fadeIn w-full">
-      <div className="card flex-1 flex flex-col overflow-hidden p-10 shadow-2xl rounded-3xl bg-white/90 backdrop-blur-xl border border-gray-100 w-[95%] mx-auto max-w-[85rem]">
-        <div className="flex items-center gap-3 mb-4 pb-4 border-b border-gray-200">
-          <div className="w-12 h-12 rounded-full bg-gradient-to-br from-indigo-400 to-purple-400 flex items-center justify-center text-2xl shadow-lg">
-            🤖
+    <div className="w-full h-full flex justify-center">
+      <div className="flex flex-col w-full max-w-5xl h-[81vh] bg-[#0a0a0c] rounded-2xl border border-gray-800 shadow-xl overflow-visible">
+
+        {/* HEADER */}
+        <div className="flex items-center justify-between px-5 py-3 border-b border-gray-800 bg-[#0c0c10]">
+
+          {/* LOGO */}
+          <div className="flex items-center gap-3">
+            <div className="relative flex items-center justify-center">
+              <div className="absolute inset-0 rounded-full bg-emerald-400/30 blur-xl animate-pulse"></div>
+              <div className="relative h-11 w-11 rounded-full overflow-hidden bg-gray-900 border border-emerald-400 shadow-lg shadow-emerald-500/40">
+                <img src={BotLogo} className="h-full w-full object-contain p-2" />
+              </div>
+            </div>
+
+            <div className="flex flex-col">
+              <span className="text-sm font-semibold text-white">{t("HealthBot Assistant")}</span>
+              <span className="text-xs text-gray-400">{t("Always here to help")}</span>
+            </div>
           </div>
-          <div>
-            <h2 className="font-bold text-lg gradient-text">HealthBot Assistant</h2>
-            <p className="text-sm text-gray-500">Always here to help</p>
-          </div>
+
+          {/* ONLY Restart Button (Language button removed) */}
+          <button
+            onClick={handleStartOver}
+            className="w-9 h-9 rounded-full bg-gray-800 hover:bg-gray-700 flex items-center justify-center text-white"
+          >
+            <GiCycle className="w-5 h-5" />
+          </button>
+
         </div>
-        <div className="flex-1 overflow-y-auto mb-8 px-10 space-y-6 scroll-smooth max-h-[70vh]">
+
+        {/* CHAT AREA */}
+        <div className="flex-1 overflow-y-auto px-5 py-4 space-y-3 bg-[#0a0a0c]">
           {messages.map((msg, idx) => (
-            <ChatBubble key={idx} {...msg} />
+            <ChatBubble key={idx} sender={msg.sender} text={msg.text} isHealthRelated={msg.isHealthRelated} />
           ))}
+
           {isTyping && <TyperIndicator />}
+
+          <div ref={messagesEndRef} />
         </div>
+
+        {/* INPUT AREA */}
+        <div className="border-t border-gray-800 bg-[#0a0a0c] px-5 py-4 space-y-3">
+
+          <QuickReplies
+            options={[t("Yes"), t("No"), t("Not sure")]}
+            onSelect={handleUserMessage}
+          />
+
+          <MessageInput
+            onSend={handleUserMessage}
+            onFileUpload={handleFileUpload}
+          />
+
+          <p className="text-[11px] text-gray-500 text-center">
+            HealthBot may make mistakes. For serious concerns, consult a doctor.
+          </p>
+        </div>
+
       </div>
-      <div className="mt-4 space-y-3">
-        <QuickReplies
-          options={["Yes", "No", "Not sure"]}
-          onSelect={handleQuickReply}
-        />
-        <MessageInput onSend={handleUserMessage} />
-        <StartOverButton onClick={handleStartOver} />
-      </div>
-    </main>
+    </div>
   );
 }
